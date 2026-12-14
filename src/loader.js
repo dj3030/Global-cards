@@ -233,18 +233,29 @@ function getSectionsNaturalWidth(config) {
 function _updateWidthOnSettle(innerDivs, config, colSpans, columnCount) {
   if (!innerDivs.length) return;
 
+  // Keep observing for the lifetime of the elements (not just the first settled
+  // measurement) so the pinned width follows window / sidebar resizes.
+  // Stops only once the elements have left the DOM.
   let done = false;
   let debounce = null;
   let ro = null;
 
-  const apply = () => {
-    if (done) return;
-    const w = getSectionsNaturalWidth(config);
-    if (w <= 0) return;   // not ready — leave done=false so we can retry
-
+  const stop = () => {
     done = true;
     ro?.disconnect();
+    window.removeEventListener('resize', onWinResize);
     clearTimeout(debounce);
+  };
+  const onWinResize = () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(apply, 100);
+  };
+
+  const apply = () => {
+    if (done) return;
+    if (!innerDivs.some(d => d && d.isConnected)) { stop(); return; }
+    const w = getSectionsNaturalWidth(config);
+    if (w <= 0) return;   // not ready — retry on the next resize
 
     innerDivs.forEach((div, i) => {
       if (!div) return;
@@ -286,12 +297,10 @@ function _updateWidthOnSettle(innerDivs, config, colSpans, columnCount) {
       debounce = setTimeout(apply, 150);
     });
     ro.observe(huiRootEl);
+    window.addEventListener('resize', onWinResize);
 
     // Trigger an initial attempt after the first layout cycle
     debounce = setTimeout(apply, 150);
-
-    // Hard safety cap: give up after 5 s whether or not we succeeded
-    setTimeout(() => { done = true; ro?.disconnect(); }, 5000);
   };
 
   setTimeout(setup, 0); // start on the next tick so the caller's sync code finishes first

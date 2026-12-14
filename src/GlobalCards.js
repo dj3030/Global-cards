@@ -65,7 +65,21 @@ export class GlobalCards extends HTMLElement {
     }
   }
 
+  // Rebuild inline cards when the viewport crosses the mobile breakpoint
+  // (desktop/mobile layout is chosen once at build time).
+  _onBreakpointChange() {
+    if (!this._isInline() || !this._loaded || !this._hass) return;
+    this._cleanup();
+    this._loaded = true;
+    loadCards(this);
+  }
+
   connectedCallback() {
+    if (!this._mq) {
+      this._mq = window.matchMedia('(max-width: 767px)');
+      this._onMq = () => this._onBreakpointChange();
+    }
+    this._mq.addEventListener('change', this._onMq);
     setupEditModeWatcher({ huiRoot: getHuiRoot(this) }, this._updateVisibility);
     this._updateVisibility();
     if (this._hass && !this._loaded) {
@@ -75,6 +89,7 @@ export class GlobalCards extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._mq?.removeEventListener('change', this._onMq);
     this._loadId++;
     this._loaded = false;
     this._cards = [];
