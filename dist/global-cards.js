@@ -100,6 +100,10 @@ const CONFIG_CACHE_TTL = 60_000;
 // on non-sections views can still render at the correct source-dashboard card size.
 let _lastKnownSectionsWidth = 0;
 
+// Number of columns the live sections-view currently shows (its --column-count).
+// Injected sections must not span more columns than the page actually has.
+let _liveColumnCount = 0;
+
 // The CSS max-width of the sections-view wrapper content area, cached the first
 // time strategy 1 succeeds.  Used to cap strategy-3's hui-root estimate so we
 // don't overestimate at large viewports where the wrapper hits its max-width.
@@ -215,6 +219,10 @@ function _measureSectionsWrapper(sv) {
     // hui-root estimate at the same value when no live sections-view is present.
     // getComputedStyle returns the *used* max-width (e.g. "1564px"), which equals
     // the content-box limit for box-sizing:content-box wrappers.
+    const colEl = sv.shadowRoot.querySelector('.container') || wrapper;
+    const cc = parseInt(getComputedStyle(colEl).getPropertyValue('--column-count'), 10);
+    if (cc > 0) _liveColumnCount = cc;
+
     const maxWPx = parseFloat(wStyle.maxWidth);
     if (maxWPx > 0 && maxWPx < 10_000) _sectionsContentMaxWidth = maxWPx;
 
@@ -315,7 +323,7 @@ function getSectionsNaturalWidth(config) {
  * read the settled width and pin the inner div(s) to the correct value.
  * Only runs when no explicit section_width override is configured.
  */
-function _updateWidthOnSettle(innerDivs, config, colSpans, columnCount) {
+function _updateWidthOnSettle(innerDivs, config, colSpans, columnCount, sourceSpans) {
   if (!innerDivs.length) return;
 
   // Keep observing for the lifetime of the elements (not just the first settled
@@ -344,6 +352,14 @@ function _updateWidthOnSettle(innerDivs, config, colSpans, columnCount) {
 
     innerDivs.forEach((div, i) => {
       if (!div) return;
+      // Follow the page's current column count: a section that spans 3 columns in
+      // the source dashboard must collapse to 1 when the page only has 1 column.
+      if (sourceSpans && _liveColumnCount > 0) {
+        const eff = Math.max(1, Math.min(sourceSpans[i] ?? 1, _liveColumnCount));
+        div.style.setProperty('--column-count', eff);
+        div.style.setProperty('--content-column-count', eff);
+        div.style.setProperty('--column-span', eff);
+      }
       const span = colSpans[i] ?? 1;
       const newW = Math.round(w * span / columnCount);
       // Read current value from whichever property is in use.
@@ -457,7 +473,7 @@ async function buildInlineSections(structure, hass, helpers, container, lovelace
       if (!config?.section_width) {
         // Pass span=1, count=1 so _updateWidthOnSettle sets width = naturalWidth
         // directly (single section always fills the full wrapper content area).
-        _updateWidthOnSettle([inner], config, [1], 1);
+        _updateWidthOnSettle([inner], config, [1], 1, [sectionColumnSpan]);
       }
     }
 
@@ -593,7 +609,7 @@ async function buildInlineSections(structure, hass, helpers, container, lovelace
 
     // Schedule deferred width correction for multi-section pinned elements.
     if (!isMobile && !config?.section_width && _pinnedSectionEls.length) {
-      _updateWidthOnSettle(_pinnedSectionEls, config, _pinnedColSpans, columnCount);
+      _updateWidthOnSettle(_pinnedSectionEls, config, _pinnedColSpans, columnCount, _pinnedColSpans);
     }
   }
 
