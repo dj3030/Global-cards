@@ -87,6 +87,7 @@ In edit mode, the card shows a status indicator with the source dashboard, view,
 
 | Version | Changes |
 |---------|---------|
+| **V1.2.5** | Smooth resizing: inline sections now reflow in the same frame as the rest of the dashboard (column span handled in CSS, width cap follows a ResizeObserver without debounce); single sections no longer rebuild at the mobile breakpoint |
 | **V1.2.4** | Inline cards now follow window/sidebar resizes and the page's current column count (no refresh needed); fixed an edit-mode observer leak, endless polling when `hui-root` is missing, and a stale `hui-root` cache |
 | **V1.2.2** | Made host element overflow visible |
 | **V1.2.1** | Fixed inline mode card sizing to match the source dashboard on both sections views and custom/grid-layout views |
