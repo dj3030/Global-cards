@@ -1,7 +1,8 @@
 import { BADGE_STYLE } from './styles.js';
 
 export function getHuiRoot(cache) {
-  if (cache.huiRoot) return cache.huiRoot;
+  // Re-resolve if HA has replaced hui-root since we cached it.
+  if (cache.huiRoot?.isConnected) return cache.huiRoot;
   try {
     const root = document.querySelector('home-assistant')
       ?.shadowRoot?.querySelector('home-assistant-main')
@@ -25,6 +26,8 @@ export function isEditMode(cache) {
 
 export function setupEditModeWatcher(cache, updateVisibility) {
   const huiRoot = getHuiRoot(cache);
+  cache.editObserver?.disconnect();   // never stack observers
+  cache.editObserver = null;
   if (huiRoot) {
     cache.editObserver = new MutationObserver(updateVisibility);
     cache.editObserver.observe(huiRoot, { attributes: true });

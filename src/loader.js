@@ -130,14 +130,15 @@ function _measureSectionsWrapper(sv) {
                  (parseFloat(wStyle.paddingRight) || 0);
     const contentWidth = Math.max(wRect.width - padH, 200);
 
-    // Cache the wrapper's CSS max-width (content-box) so strategy 3 can cap its
-    // hui-root estimate at the same value when no live sections-view is present.
-    // getComputedStyle returns the *used* max-width (e.g. "1564px"), which equals
-    // the content-box limit for box-sizing:content-box wrappers.
+    // Remember how many columns the page currently shows.
     const colEl = sv.shadowRoot.querySelector('.container') || wrapper;
     const cc = parseInt(getComputedStyle(colEl).getPropertyValue('--column-count'), 10);
     if (cc > 0) _liveColumnCount = cc;
 
+    // Cache the wrapper's CSS max-width (content-box) so strategy 3 can cap its
+    // hui-root estimate at the same value when no live sections-view is present.
+    // getComputedStyle returns the *used* max-width (e.g. "1564px"), which equals
+    // the content-box limit for box-sizing:content-box wrappers.
     const maxWPx = parseFloat(wStyle.maxWidth);
     if (maxWPx > 0 && maxWPx < 10_000) _sectionsContentMaxWidth = maxWPx;
 
@@ -247,6 +248,7 @@ function _updateWidthOnSettle(innerDivs, config, colSpans, columnCount, sourceSp
   let done = false;
   let debounce = null;
   let ro = null;
+  let setupTries = 0;
 
   const stop = () => {
     done = true;
@@ -298,6 +300,9 @@ function _updateWidthOnSettle(innerDivs, config, colSpans, columnCount, sourceSp
   // Poll until hui-root appears in the DOM, then watch it for size stability.
   const setup = () => {
     if (done) return;
+    // Give up if the elements were removed, or hui-root never shows up (e.g. the
+    // card editor preview) — otherwise this would poll forever.
+    if (!innerDivs.some(d => d && d.isConnected) || ++setupTries > 200) { stop(); return; }
     const appendTarget = findAppendTarget();
     const huiRootEl = appendTarget?.host;
 

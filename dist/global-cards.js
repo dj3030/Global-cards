@@ -215,14 +215,15 @@ function _measureSectionsWrapper(sv) {
                  (parseFloat(wStyle.paddingRight) || 0);
     const contentWidth = Math.max(wRect.width - padH, 200);
 
-    // Cache the wrapper's CSS max-width (content-box) so strategy 3 can cap its
-    // hui-root estimate at the same value when no live sections-view is present.
-    // getComputedStyle returns the *used* max-width (e.g. "1564px"), which equals
-    // the content-box limit for box-sizing:content-box wrappers.
+    // Remember how many columns the page currently shows.
     const colEl = sv.shadowRoot.querySelector('.container') || wrapper;
     const cc = parseInt(getComputedStyle(colEl).getPropertyValue('--column-count'), 10);
     if (cc > 0) _liveColumnCount = cc;
 
+    // Cache the wrapper's CSS max-width (content-box) so strategy 3 can cap its
+    // hui-root estimate at the same value when no live sections-view is present.
+    // getComputedStyle returns the *used* max-width (e.g. "1564px"), which equals
+    // the content-box limit for box-sizing:content-box wrappers.
     const maxWPx = parseFloat(wStyle.maxWidth);
     if (maxWPx > 0 && maxWPx < 10_000) _sectionsContentMaxWidth = maxWPx;
 
@@ -332,6 +333,7 @@ function _updateWidthOnSettle(innerDivs, config, colSpans, columnCount, sourceSp
   let done = false;
   let debounce = null;
   let ro = null;
+  let setupTries = 0;
 
   const stop = () => {
     done = true;
@@ -383,6 +385,9 @@ function _updateWidthOnSettle(innerDivs, config, colSpans, columnCount, sourceSp
   // Poll until hui-root appears in the DOM, then watch it for size stability.
   const setup = () => {
     if (done) return;
+    // Give up if the elements were removed, or hui-root never shows up (e.g. the
+    // card editor preview) — otherwise this would poll forever.
+    if (!innerDivs.some(d => d && d.isConnected) || ++setupTries > 200) { stop(); return; }
     const appendTarget = findAppendTarget();
     const huiRootEl = appendTarget?.host;
 
@@ -760,7 +765,8 @@ function cleanupPopupContainer(key) {
 }
 
 function getHuiRoot(cache) {
-  if (cache.huiRoot) return cache.huiRoot;
+  // Re-resolve if HA has replaced hui-root since we cached it.
+  if (cache.huiRoot?.isConnected) return cache.huiRoot;
   try {
     const root = document.querySelector('home-assistant')
       ?.shadowRoot?.querySelector('home-assistant-main')
@@ -784,6 +790,8 @@ function isEditMode(cache) {
 
 function setupEditModeWatcher(cache, updateVisibility) {
   const huiRoot = getHuiRoot(cache);
+  cache.editObserver?.disconnect();   // never stack observers
+  cache.editObserver = null;
   if (huiRoot) {
     cache.editObserver = new MutationObserver(updateVisibility);
     cache.editObserver.observe(huiRoot, { attributes: true });
@@ -792,6 +800,10 @@ function setupEditModeWatcher(cache, updateVisibility) {
 }
 
 function teardownEditModeWatcher(cache, updateVisibility) {
+  if (cache.editObserver) {
+    cache.editObserver.disconnect();
+    cache.editObserver = null;
+  }
   window.removeEventListener('lovelace-edit-mode-changed', updateVisibility);
 }
 
@@ -861,6 +873,10 @@ class GlobalCards extends HTMLElement {
     this._hass = null;
     this._config = {};
 
+    // Shared state for the edit-mode helpers: the same object must be passed to
+    // setup and teardown so the MutationObserver can actually be disconnected.
+    this._editCache = {};
+
     this._updateVisibility = this._updateVisibility.bind(this);
   }
 
@@ -911,7 +927,7 @@ class GlobalCards extends HTMLElement {
       this._onMq = () => this._onBreakpointChange();
     }
     this._mq.addEventListener('change', this._onMq);
-    setupEditModeWatcher({ huiRoot: getHuiRoot(this) }, this._updateVisibility);
+    setupEditModeWatcher(this._editCache, this._updateVisibility);
     this._updateVisibility();
     if (this._hass && !this._loaded) {
       this._loaded = true;
@@ -935,7 +951,7 @@ class GlobalCards extends HTMLElement {
       this._container = null;
     }
 
-    teardownEditModeWatcher({ }, this._updateVisibility);
+    teardownEditModeWatcher(this._editCache, this._updateVisibility);
   }
 
   _isInline() {
@@ -945,7 +961,7 @@ class GlobalCards extends HTMLElement {
   _updateVisibility() {
     const host = this.getRootNode()?.host;
     const huiCard = host?.tagName?.toLowerCase() === 'hui-card' ? host : null;
-    const editMode = isEditMode(this);
+    const editMode = isEditMode(this._editCache);
     const hasSource = !!this._config.source_dashboard?.trim();
 
     if (this._isInline()) {
@@ -999,7 +1015,7 @@ class GlobalCards extends HTMLElement {
 
   getCardSize() {
     if (this._isInline()) return 3;
-    return isEditMode(this) ? 1 : 0;
+    return isEditMode(this._editCache) ? 1 : 0;
   }
 
   static getConfigElement() {

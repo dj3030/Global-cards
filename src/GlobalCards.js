@@ -1,7 +1,6 @@
 import { HOST_STYLE, POPUP_HIDDEN_STYLE } from './styles.js';
 import { loadCards, cleanupPopupContainer, cacheKey } from './loader.js';
 import {
-  getHuiRoot,
   isEditMode,
   setupEditModeWatcher,
   teardownEditModeWatcher,
@@ -29,6 +28,10 @@ export class GlobalCards extends HTMLElement {
     this._loadId = 0;
     this._hass = null;
     this._config = {};
+
+    // Shared state for the edit-mode helpers: the same object must be passed to
+    // setup and teardown so the MutationObserver can actually be disconnected.
+    this._editCache = {};
 
     this._updateVisibility = this._updateVisibility.bind(this);
   }
@@ -80,7 +83,7 @@ export class GlobalCards extends HTMLElement {
       this._onMq = () => this._onBreakpointChange();
     }
     this._mq.addEventListener('change', this._onMq);
-    setupEditModeWatcher({ huiRoot: getHuiRoot(this) }, this._updateVisibility);
+    setupEditModeWatcher(this._editCache, this._updateVisibility);
     this._updateVisibility();
     if (this._hass && !this._loaded) {
       this._loaded = true;
@@ -104,7 +107,7 @@ export class GlobalCards extends HTMLElement {
       this._container = null;
     }
 
-    teardownEditModeWatcher({ editObserver: null }, this._updateVisibility);
+    teardownEditModeWatcher(this._editCache, this._updateVisibility);
   }
 
   _isInline() {
@@ -114,7 +117,7 @@ export class GlobalCards extends HTMLElement {
   _updateVisibility() {
     const host = this.getRootNode()?.host;
     const huiCard = host?.tagName?.toLowerCase() === 'hui-card' ? host : null;
-    const editMode = isEditMode(this);
+    const editMode = isEditMode(this._editCache);
     const hasSource = !!this._config.source_dashboard?.trim();
 
     if (this._isInline()) {
@@ -168,7 +171,7 @@ export class GlobalCards extends HTMLElement {
 
   getCardSize() {
     if (this._isInline()) return 3;
-    return isEditMode(this) ? 1 : 0;
+    return isEditMode(this._editCache) ? 1 : 0;
   }
 
   static getConfigElement() {
