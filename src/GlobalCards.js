@@ -68,10 +68,12 @@ export class GlobalCards extends HTMLElement {
     }
   }
 
-  // Rebuild inline cards when the viewport crosses the mobile breakpoint
-  // (desktop/mobile layout is chosen once at build time).
+  // Multi-section layouts pick a flex layout per viewport class at build time,
+  // so they are rebuilt when the mobile breakpoint is crossed.  Single sections
+  // are fully responsive through CSS and never need this.
   _onBreakpointChange() {
     if (!this._isInline() || !this._loaded || !this._hass) return;
+    if (!this._container?.dataset.gcRebuildOnBreakpoint) return;
     this._cleanup();
     this._loaded = true;
     loadCards(this);

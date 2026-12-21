@@ -2,7 +2,26 @@
 // to fit the shadow host's min-content width instead of its assigned track size.
 // overflow:visible lets inline sections extend beyond the element boundary when
 // the source section is wider than the containing grid cell.
-const HOST_STYLE = ':host { display: block; width: 100%; min-width: 0; overflow: visible; box-sizing: border-box; }';
+const HOST_STYLE = `
+  :host { display: block; width: 100%; min-width: 0; overflow: visible; box-sizing: border-box; }
+
+  /* Responsive column span for injected sections, done in CSS so it follows the
+     page in the same frame HA reflows it (no JS, no debounce, no rebuild).
+     --column-span is inherited from the HA section that hosts this card; it is
+     captured under another name here because .gc-section-inner overrides it.
+     Outside a sections view there is no inherited value: keep the source span on
+     wide screens and collapse to one column on narrow ones, like HA does. */
+  .gc-sections { --gc-host-span: var(--column-span, 99); }
+  @media (max-width: 767px) {
+    .gc-sections { --gc-host-span: var(--column-span, 1); }
+  }
+  .gc-section-inner {
+    --gc-span: min(var(--gc-src-span, 1), var(--gc-host-span, 99));
+    --column-span: var(--gc-span);
+    --column-count: var(--gc-span);
+    --content-column-count: var(--gc-span);
+  }
+`;
 
 const BADGE_STYLE = `
   position: absolute; top: 4px; right: 4px;
@@ -99,10 +118,6 @@ const CONFIG_CACHE_TTL = 60_000;
 // Survives navigation to other views (masonry, grid, etc.) so that global-cards
 // on non-sections views can still render at the correct source-dashboard card size.
 let _lastKnownSectionsWidth = 0;
-
-// Number of columns the live sections-view currently shows (its --column-count).
-// Injected sections must not span more columns than the page actually has.
-let _liveColumnCount = 0;
 
 // The CSS max-width of the sections-view wrapper content area, cached the first
 // time strategy 1 succeeds.  Used to cap strategy-3's hui-root estimate so we
@@ -215,11 +230,6 @@ function _measureSectionsWrapper(sv) {
                  (parseFloat(wStyle.paddingRight) || 0);
     const contentWidth = Math.max(wRect.width - padH, 200);
 
-    // Remember how many columns the page currently shows.
-    const colEl = sv.shadowRoot.querySelector('.container') || wrapper;
-    const cc = parseInt(getComputedStyle(colEl).getPropertyValue('--column-count'), 10);
-    if (cc > 0) _liveColumnCount = cc;
-
     // Cache the wrapper's CSS max-width (content-box) so strategy 3 can cap its
     // hui-root estimate at the same value when no live sections-view is present.
     // getComputedStyle returns the *used* max-width (e.g. "1564px"), which equals
@@ -312,56 +322,52 @@ function getSectionsNaturalWidth(config) {
 }
 
 /**
- * Deferred width correction for the inner section wrapper(s).
+ * Keep the inner section wrapper(s) capped at the natural sections-view width.
  *
- * Problem: hui-root may not exist in the DOM yet when global-cards first
- * renders (early page load), so getSectionsNaturalWidth() returns 0 and the
- * inner div gets no fixed width.  Even if hui-root is present, the sidebar
- * may still be animating so its width reading is premature.
+ * A ResizeObserver on our own outer container (.gc-sections) calls apply()
+ * directly.  That container is a block box with the host section's width, so
+ * it changes with the window, the sidebar and HA's column reflow.  (hui-root is
+ * display:inline, which ResizeObserver reports as 0x0 and never updates, so it
+ * cannot be observed.)  The browser delivers at most one notification per
+ * frame, after layout and before paint, so the new width lands in the same
+ * frame as the page reflow: no debounce, no visible jump, and no work at all
+ * while nothing changes size.  Column counts are not handled here; CSS does
+ * that (see .gc-section-inner in styles.js).
  *
- * Solution: poll every 50 ms until hui-root is found, then attach a
- * ResizeObserver.  Once the layout is stable (150 ms of no resize events),
- * read the settled width and pin the inner div(s) to the correct value.
+ * The observer is disconnected as soon as the elements have left the DOM.
  * Only runs when no explicit section_width override is configured.
  */
-function _updateWidthOnSettle(innerDivs, config, colSpans, columnCount, sourceSpans) {
+function _followSectionsWidth(innerDivs, config, colSpans, columnCount) {
   if (!innerDivs.length) return;
 
-  // Keep observing for the lifetime of the elements (not just the first settled
-  // measurement) so the pinned width follows window / sidebar resizes.
-  // Stops only once the elements have left the DOM.
   let done = false;
-  let debounce = null;
   let ro = null;
-  let setupTries = 0;
+  let retryTimer = null;
+  let retries = 0;
 
+  const alive = () => innerDivs.some(d => d && d.isConnected);
   const stop = () => {
     done = true;
     ro?.disconnect();
-    window.removeEventListener('resize', onWinResize);
-    clearTimeout(debounce);
-  };
-  const onWinResize = () => {
-    clearTimeout(debounce);
-    debounce = setTimeout(apply, 100);
+    clearTimeout(retryTimer);
   };
 
   const apply = () => {
     if (done) return;
-    if (!innerDivs.some(d => d && d.isConnected)) { stop(); return; }
+    if (!alive()) { stop(); return; }
     const w = getSectionsNaturalWidth(config);
-    if (w <= 0) return;   // not ready — retry on the next resize
+    if (w <= 0) {
+      // Layout not measurable yet (e.g. view still mounting) — retry briefly.
+      if (retries++ < 20) {
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(apply, 150);
+      }
+      return;
+    }
+    retries = 0;
 
     innerDivs.forEach((div, i) => {
       if (!div) return;
-      // Follow the page's current column count: a section that spans 3 columns in
-      // the source dashboard must collapse to 1 when the page only has 1 column.
-      if (sourceSpans && _liveColumnCount > 0) {
-        const eff = Math.max(1, Math.min(sourceSpans[i] ?? 1, _liveColumnCount));
-        div.style.setProperty('--column-count', eff);
-        div.style.setProperty('--content-column-count', eff);
-        div.style.setProperty('--column-span', eff);
-      }
       const span = colSpans[i] ?? 1;
       const newW = Math.round(w * span / columnCount);
       // Read current value from whichever property is in use.
@@ -369,44 +375,26 @@ function _updateWidthOnSettle(innerDivs, config, colSpans, columnCount, sourceSp
         || parseFloat(div.style.width)
         || parseFloat(div.style.flexBasis)
         || 0;
-      if (Math.abs(newW - curW) > 4) {
-        if (div.style.flexBasis) {
-          // Multi-section elements use flex shorthand.
-          div.style.flexBasis = `${newW}px`;
-        } else {
-          // Single-section inner wrapper uses max-width so it fills narrower
-          // containers instead of overflowing them.
-          div.style.maxWidth = `${newW}px`;
-        }
+      if (newW === curW) return;   // nothing changed: no style write, no relayout
+      if (div.style.flexBasis) {
+        // Multi-section elements use flex shorthand.
+        div.style.flexBasis = `${newW}px`;
+      } else {
+        // Single-section inner wrapper uses max-width so it fills narrower
+        // containers instead of overflowing them.
+        div.style.maxWidth = `${newW}px`;
       }
     });
   };
 
-  // Poll until hui-root appears in the DOM, then watch it for size stability.
   const setup = () => {
     if (done) return;
-    // Give up if the elements were removed, or hui-root never shows up (e.g. the
-    // card editor preview) — otherwise this would poll forever.
-    if (!innerDivs.some(d => d && d.isConnected) || ++setupTries > 200) { stop(); return; }
-    const appendTarget = findAppendTarget();
-    const huiRootEl = appendTarget?.host;
-
-    if (!huiRootEl) {
-      // hui-root not in DOM yet — retry shortly
-      setTimeout(setup, 50);
-      return;
-    }
-
-    // hui-root found — observe it and also fire once immediately
-    ro = new ResizeObserver(() => {
-      clearTimeout(debounce);
-      debounce = setTimeout(apply, 150);
-    });
-    ro.observe(huiRootEl);
-    window.addEventListener('resize', onWinResize);
-
-    // Trigger an initial attempt after the first layout cycle
-    debounce = setTimeout(apply, 150);
+    if (!alive()) { stop(); return; }
+    const targets = new Set(innerDivs.map(d => d?.closest('.gc-sections')).filter(Boolean));
+    if (!targets.size) { stop(); return; }
+    // Fires once right after observe(), then on every size change.
+    ro = new ResizeObserver(apply);
+    targets.forEach(t => ro.observe(t));
   };
 
   setTimeout(setup, 0); // start on the next tick so the caller's sync code finishes first
@@ -443,63 +431,32 @@ async function buildInlineSections(structure, hass, helpers, container, lovelace
     // the wrapper content width — NOT column_span/max_columns × content_width.
     const sectionNaturalWidth = naturalWidth > 0 ? naturalWidth : 0;
 
-    // sectionHost: where hui-section / card elements are appended.
-    //
-    // Desktop (viewport ≥ 768 px): pin the section to its exact natural pixel
-    // width so cards are always the same size as on the source dashboard,
-    // regardless of how wide or narrow the global-cards element itself is.
-    // overflow:hidden on the container clips any right-hand overhang; the
-    // cards are never squished.
-    //
-    // Mobile (viewport < 768 px): let the section fill the available width
-    // and set --column-span:1 so hui-grid-section collapses to a 12-column
-    // single-section layout — the same responsive behaviour HA uses natively.
-    const isMobile = window.innerWidth < 768;
-    let sectionHost = container;
-    let inner = null;
-    if (!isMobile) {
-      // Always create an inner wrapper on desktop.  We use max-width (not a fixed
-      // width) so the section caps at the source-dashboard size when the container
-      // is wide enough, but gracefully fills a narrower container instead of
-      // overflowing and being clipped.  No overflow:hidden needed.
-      container.style.cssText = 'display: block; width: 100%; min-width: 0;';
-      inner = document.createElement('div');
-      // max-width caps the section at the source size; width:100% fills narrower containers.
-      inner.style.cssText = sectionNaturalWidth > 0
-        ? `max-width: ${sectionNaturalWidth}px; width: 100%; box-sizing: border-box;`
-        : 'width: 100%;';
-      container.appendChild(inner);
-      sectionHost = inner;
+    // One layout for every viewport width.  Column math is left to CSS (see
+    // .gc-section-inner in styles.js): the section spans
+    //   min(source column_span, columns the host section spans right now)
+    // and the browser re-evaluates that in the same frame HA reflows the page,
+    // so the cards resize as smoothly as the rest of the dashboard and no
+    // rebuild is needed when crossing the mobile breakpoint.
+    // max-width caps the section at the source size; width:100% fills narrower
+    // containers instead of overflowing them.
+    container.className = 'gc-sections';
+    container.style.cssText = 'display: block; width: 100%; min-width: 0;';
+    const inner = document.createElement('div');
+    inner.className = 'gc-section-inner';
+    inner.style.cssText = sectionNaturalWidth > 0
+      ? `max-width: ${sectionNaturalWidth}px; width: 100%; box-sizing: border-box;`
+      : 'width: 100%; box-sizing: border-box;';
+    inner.style.setProperty('--gc-src-span', sectionColumnSpan);
+    container.appendChild(inner);
+    const sectionHost = inner;
 
-      // Watch hui-root for resize events and snap the inner div to the
-      // settled width once the DOM is stable.  Handles two failure modes:
-      //  (a) naturalWidth was 0 because hui-root wasn't in the DOM yet
-      //  (b) sidebar was still animating so the initial reading was too small
-      if (!config?.section_width) {
-        // Pass span=1, count=1 so _updateWidthOnSettle sets width = naturalWidth
-        // directly (single section always fills the full wrapper content area).
-        _updateWidthOnSettle([inner], config, [1], 1, [sectionColumnSpan]);
-      }
+    // Keep the max-width cap in step with the sections-view width.
+    // Pass span=1, count=1: a single section always fills the full wrapper width.
+    if (!config?.section_width) {
+      _followSectionsWidth([inner], config, [1], 1);
     }
 
     if (useHuiSection) {
-      // --column-count / --content-column-count / --column-span must all be set
-      // to the section's column_span (NOT max_columns).  HA sets --column-count
-      // equal to column_span so hui-grid-section builds the correct number of
-      // card columns (e.g. 3 columns of 500 px each for column_span:3).
-      const effectiveColSpan = isMobile ? 1 : sectionColumnSpan;
-      const effectiveColCount = isMobile ? 1 : sectionColumnSpan;
-      sectionHost.style.cssText = [
-        isMobile
-          ? 'display: contents'
-          : sectionNaturalWidth > 0
-            ? `max-width: ${sectionNaturalWidth}px; width: 100%; box-sizing: border-box;`
-            : 'width: 100%;',
-        `--column-count: ${effectiveColCount}`,
-        `--content-column-count: ${effectiveColCount}`,
-        `--column-span: ${effectiveColSpan}`,
-      ].join('; ');
-
       const sectionEl = document.createElement('hui-section');
       sectionEl.hass = hass;
       sectionEl.config = section;
@@ -534,9 +491,13 @@ async function buildInlineSections(structure, hass, helpers, container, lovelace
     // expand.  Mobile: each section is full-width with --column-span:1.
     const isMobile = window.innerWidth < 768;
     let sectionHost = container;
+    container.className = 'gc-sections';
+    // The flex layout below is chosen once per viewport class, so GlobalCards
+    // rebuilds this container when the mobile breakpoint is crossed.
+    container.dataset.gcRebuildOnBreakpoint = '1';
     if (!isMobile) {
       // Always create the flex wrapper on desktop — even if naturalWidth is 0
-      // at init time the _updateWidthOnSettle call below will fix section widths.
+      // at init time the _followSectionsWidth call below will fix section widths.
       container.style.cssText = 'display: block; width: 100%; min-width: 0; overflow: hidden';
       const inner = document.createElement('div');
       inner.style.cssText = `display: flex; flex-wrap: wrap; box-sizing: border-box; gap: var(--masonry-view-card-margin, 8px); width: fit-content`;
@@ -557,26 +518,19 @@ async function buildInlineSections(structure, hass, helpers, container, lovelace
         : 0;
 
       if (useHuiSection) {
-        // --column-count must equal column_span (not max_columns) so the card
-        // grid inside hui-grid-section has the same proportions as the source.
-        const effectiveColCount = isMobile ? 1 : colSpan;
-        const effectiveColSpan  = isMobile ? 1 : colSpan;
+        // Column variables come from .gc-section-inner (styles.js).
         const sectionEl = document.createElement('hui-section');
         sectionEl.style.cssText = sectionNaturalWidth > 0
           ? [
               `flex: 0 0 ${sectionNaturalWidth}px`,
               'min-width: 0',
-              `--column-count: ${effectiveColCount}`,
-              `--content-column-count: ${effectiveColCount}`,
-              `--column-span: ${effectiveColSpan}`,
             ].join('; ')
           : [
               `flex: ${isMobile ? '1 1 100%' : colSpan}`,
               'min-width: 0',
-              `--column-count: ${effectiveColCount}`,
-              `--content-column-count: ${effectiveColCount}`,
-              `--column-span: ${effectiveColSpan}`,
             ].join('; ');
+        sectionEl.classList.add('gc-section-inner');
+        sectionEl.style.setProperty('--gc-src-span', colSpan);
         sectionEl.hass = hass;
         sectionEl.config = section;
         sectionEl.lovelace = lovelace;
@@ -614,7 +568,7 @@ async function buildInlineSections(structure, hass, helpers, container, lovelace
 
     // Schedule deferred width correction for multi-section pinned elements.
     if (!isMobile && !config?.section_width && _pinnedSectionEls.length) {
-      _updateWidthOnSettle(_pinnedSectionEls, config, _pinnedColSpans, columnCount, _pinnedColSpans);
+      _followSectionsWidth(_pinnedSectionEls, config, _pinnedColSpans, columnCount);
     }
   }
 
@@ -912,10 +866,12 @@ class GlobalCards extends HTMLElement {
     }
   }
 
-  // Rebuild inline cards when the viewport crosses the mobile breakpoint
-  // (desktop/mobile layout is chosen once at build time).
+  // Multi-section layouts pick a flex layout per viewport class at build time,
+  // so they are rebuilt when the mobile breakpoint is crossed.  Single sections
+  // are fully responsive through CSS and never need this.
   _onBreakpointChange() {
     if (!this._isInline() || !this._loaded || !this._hass) return;
+    if (!this._container?.dataset.gcRebuildOnBreakpoint) return;
     this._cleanup();
     this._loaded = true;
     loadCards(this);

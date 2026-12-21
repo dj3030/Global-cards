@@ -2,7 +2,26 @@
 // to fit the shadow host's min-content width instead of its assigned track size.
 // overflow:visible lets inline sections extend beyond the element boundary when
 // the source section is wider than the containing grid cell.
-export const HOST_STYLE = ':host { display: block; width: 100%; min-width: 0; overflow: visible; box-sizing: border-box; }';
+export const HOST_STYLE = `
+  :host { display: block; width: 100%; min-width: 0; overflow: visible; box-sizing: border-box; }
+
+  /* Responsive column span for injected sections, done in CSS so it follows the
+     page in the same frame HA reflows it (no JS, no debounce, no rebuild).
+     --column-span is inherited from the HA section that hosts this card; it is
+     captured under another name here because .gc-section-inner overrides it.
+     Outside a sections view there is no inherited value: keep the source span on
+     wide screens and collapse to one column on narrow ones, like HA does. */
+  .gc-sections { --gc-host-span: var(--column-span, 99); }
+  @media (max-width: 767px) {
+    .gc-sections { --gc-host-span: var(--column-span, 1); }
+  }
+  .gc-section-inner {
+    --gc-span: min(var(--gc-src-span, 1), var(--gc-host-span, 99));
+    --column-span: var(--gc-span);
+    --column-count: var(--gc-span);
+    --content-column-count: var(--gc-span);
+  }
+`;
 
 export const STATUS_CARD_STYLE = `
   padding: 12px 16px; border-radius: 12px;
